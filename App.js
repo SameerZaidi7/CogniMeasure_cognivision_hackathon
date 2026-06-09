@@ -1,11 +1,14 @@
 /**
- * CogniMeasure - AR Tap-to-Measure
- * Round 2: Spatial Layer — Live Camera + Distance Measurement
- * Uses WebView + getUserMedia (no native camera lib needed)
+ * CogniMeasure Round 3 - Intelligence: Detect & Measure
+ * Uses TensorFlow.js COCO-SSD (on-device, no API key needed)
+ * Auto-detects objects → draws bounding box → measures edge-to-edge
  */
 
 import React, { useRef, useEffect, useState } from 'react';
-import { StyleSheet, View, StatusBar, Platform, PermissionsAndroid, Text, TouchableOpacity } from 'react-native';
+import {
+  StyleSheet, View, StatusBar,
+  PermissionsAndroid, Text, TouchableOpacity
+} from 'react-native';
 import { WebView } from 'react-native-webview';
 
 const HTML = `
@@ -14,133 +17,101 @@ const HTML = `
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: #000; overflow: hidden; font-family: -apple-system, sans-serif; }
-
-  #container { position: relative; width: 100vw; height: 100vh; }
-
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#000; overflow:hidden; font-family:-apple-system,sans-serif; }
+  #container { position:relative; width:100vw; height:100vh; }
   video {
-    position: absolute; top: 0; left: 0;
-    width: 100%; height: 100%;
-    object-fit: cover;
+    position:absolute; top:0; left:0;
+    width:100%; height:100%; object-fit:cover;
   }
-
   canvas {
-    position: absolute; top: 0; left: 0;
-    width: 100%; height: 100%;
-    touch-action: none;
+    position:absolute; top:0; left:0;
+    width:100%; height:100%;
   }
 
   /* Top HUD */
   #hud {
-    position: absolute; top: 0; left: 0; right: 0;
-    padding: 48px 20px 16px;
-    background: linear-gradient(to bottom, rgba(0,0,0,0.7), transparent);
-    display: flex; align-items: center; gap: 10px;
-    pointer-events: none;
+    position:absolute; top:0; left:0; right:0;
+    padding:48px 20px 16px;
+    background:linear-gradient(to bottom,rgba(0,0,0,0.75),transparent);
+    display:flex; align-items:center; gap:10px; pointer-events:none;
   }
-  #hud-icon { font-size: 24px; }
-  #hud-title { color: #fff; font-size: 20px; font-weight: 800; letter-spacing: 0.5px; }
-  #ar-badge {
-    background: #7C3AED; border-radius: 6px;
-    padding: 3px 8px; font-size: 11px;
-    color: #fff; font-weight: 800; letter-spacing: 1px;
+  #hud-title { color:#fff; font-size:20px; font-weight:800; }
+  .badge {
+    border-radius:6px; padding:3px 8px;
+    font-size:11px; color:#fff; font-weight:800; letter-spacing:1px;
   }
+  .badge-ar  { background:#7C3AED; }
+  .badge-cv  { background:#06D6A0; color:#000; }
 
-  /* Instruction banner */
-  #instruction {
-    position: absolute; top: 100px; left: 20px; right: 20px;
-    background: rgba(0,0,0,0.65);
-    border: 1px solid rgba(255,255,255,0.1);
-    border-radius: 14px; padding: 14px 16px;
-    display: flex; align-items: center; gap: 10px;
-    pointer-events: none; transition: opacity 0.3s;
+  /* Status bar */
+  #status-bar {
+    position:absolute; top:100px; left:20px; right:20px;
+    background:rgba(0,0,0,0.65);
+    border:1px solid rgba(255,255,255,0.1);
+    border-radius:14px; padding:12px 16px;
+    display:flex; align-items:center; gap:10px;
+    pointer-events:none;
   }
-  #step-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-  #instruction-text { color: #fff; font-size: 15px; font-weight: 600; }
+  #status-dot {
+    width:10px; height:10px; border-radius:50%;
+    background:#F59E0B; flex-shrink:0;
+    animation: pulse 1s infinite;
+  }
+  #status-dot.ready { background:#06D6A0; animation:none; }
+  #status-dot.detecting { background:#7C3AED; animation:pulse 0.5s infinite; }
+  @keyframes pulse {
+    0%,100% { opacity:1; } 50% { opacity:0.3; }
+  }
+  #status-text { color:#fff; font-size:14px; font-weight:600; }
 
-  /* Result card */
-  #result {
-    position: absolute; top: 160px;
-    left: 50%; transform: translateX(-50%);
-    background: rgba(10,10,30,0.88);
-    border: 1.5px solid #7C3AED;
-    border-radius: 20px; padding: 20px 28px;
-    text-align: center; min-width: 200px;
-    opacity: 0; transition: opacity 0.4s;
-    pointer-events: none;
+  /* Detection result card */
+  #result-card {
+    position:absolute; top:160px;
+    left:50%; transform:translateX(-50%);
+    background:rgba(10,10,30,0.9);
+    border:1.5px solid #7C3AED;
+    border-radius:20px; padding:16px 24px;
+    text-align:center; min-width:220px;
+    opacity:0; transition:opacity 0.3s;
+    pointer-events:none;
   }
-  #result.show { opacity: 1; }
-  #result-label { color: #8B84A8; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-  #result-main { color: #fff; font-size: 48px; font-weight: 900; letter-spacing: -1px; }
-  #result-chips { display: flex; gap: 10px; justify-content: center; margin-top: 8px; }
-  .chip {
-    background: rgba(124,58,237,0.3); border-radius: 8px;
-    padding: 5px 12px; color: #9D5CF6; font-size: 14px; font-weight: 700;
-  }
+  #result-card.show { opacity:1; }
+  #obj-label  { color:#9D5CF6; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:1px; }
+  #obj-name   { color:#fff; font-size:22px; font-weight:800; margin:4px 0; }
+  #obj-conf   { color:#8B84A8; font-size:12px; margin-bottom:12px; }
+  #obj-dist   { color:#fff; font-size:40px; font-weight:900; letter-spacing:-1px; }
+  #obj-unit   { color:#8B84A8; font-size:18px; font-weight:600; }
+  #obj-chips  { display:flex; gap:8px; justify-content:center; margin-top:8px; }
+  .chip { background:rgba(124,58,237,0.3); border-radius:8px; padding:4px 10px; color:#9D5CF6; font-size:13px; font-weight:700; }
 
-  /* Bottom bar */
+  /* Scan button */
   #bottom {
-    position: absolute; bottom: 0; left: 0; right: 0;
-    padding: 16px 20px 40px;
-    background: linear-gradient(to top, rgba(0,0,0,0.8), transparent);
-    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    position:absolute; bottom:0; left:0; right:0;
+    padding:16px 20px 40px;
+    background:linear-gradient(to top,rgba(0,0,0,0.8),transparent);
+    display:flex; flex-direction:column; align-items:center; gap:10px;
   }
-  #steps-row { display: flex; align-items: center; gap: 8px; }
-  .step-pill {
-    border-radius: 20px; padding: 8px 16px;
-    font-size: 14px; font-weight: 700; color: #fff;
+  #scan-btn {
+    background:#7C3AED; border:none; border-radius:16px;
+    padding:16px 40px; color:#fff; font-size:16px; font-weight:800;
+    cursor:pointer; width:100%; max-width:300px;
   }
-  .step-active { background: #7C3AED; }
-  .step-done   { background: #06D6A0; }
-  .step-idle   { background: rgba(255,255,255,0.15); }
-  #step-arrow  { color: #555; font-size: 14px; }
+  #scan-btn:active { background:#6D28D9; }
+  #auto-label { color:rgba(255,255,255,0.4); font-size:12px; }
 
-  #reset-btn {
-    background: #7C3AED; border: none; border-radius: 16px;
-    padding: 14px 32px; color: #fff; font-size: 16px; font-weight: 800;
-    cursor: pointer; display: none; width: 100%; max-width: 280px;
+  /* Loading overlay */
+  #loading {
+    position:absolute; top:0; left:0; right:0; bottom:0;
+    background:#0D0D1A;
+    display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px;
   }
-  #clear-btn {
-    background: none; border: none; color: rgba(255,255,255,0.5);
-    font-size: 13px; cursor: pointer; display: none;
-  }
-
-  /* Grid lines (AR feel) */
-  #grid-h {
-    position: absolute; top: 50%; left: 0; right: 0;
-    height: 1px; background: rgba(255,255,255,0.07); pointer-events: none;
-  }
-  #grid-v {
-    position: absolute; left: 50%; top: 0; bottom: 0;
-    width: 1px; background: rgba(255,255,255,0.07); pointer-events: none;
-  }
-  #crosshair {
-    position: absolute; top: 50%; left: 50%;
-    transform: translate(-50%,-50%);
-    width: 40px; height: 40px; border-radius: 50%;
-    border: 1.5px solid rgba(255,255,255,0.25);
-    display: flex; align-items: center; justify-content: center;
-    pointer-events: none;
-  }
-  #crosshair-dot {
-    width: 6px; height: 6px; border-radius: 50%;
-    background: rgba(255,255,255,0.4);
-  }
-
-  /* Permission screen */
-  #perm-screen {
-    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
-    background: #0D0D1A; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; padding: 32px;
-  }
-  #perm-screen .icon { font-size: 64px; margin-bottom: 20px; }
-  #perm-screen h2 { color: #fff; font-size: 24px; margin-bottom: 10px; }
-  #perm-screen p { color: #8B84A8; font-size: 15px; text-align: center; margin-bottom: 32px; line-height: 1.5; }
-  #perm-btn {
-    background: #7C3AED; border: none; border-radius: 16px;
-    padding: 14px 32px; color: #fff; font-size: 16px; font-weight: 800; cursor: pointer;
-  }
+  #loading-icon { font-size:56px; }
+  #loading-title { color:#fff; font-size:22px; font-weight:800; }
+  #loading-sub { color:#8B84A8; font-size:14px; text-align:center; padding:0 32px; line-height:1.5; }
+  #loading-bar-wrap { width:200px; height:6px; background:rgba(255,255,255,0.1); border-radius:3px; overflow:hidden; }
+  #loading-bar { height:100%; background:#7C3AED; border-radius:3px; width:0%; transition:width 0.3s; }
 </style>
 </head>
 <body>
@@ -148,28 +119,28 @@ const HTML = `
   <video id="video" autoplay playsinline muted></video>
   <canvas id="canvas"></canvas>
 
-  <div id="grid-h"></div>
-  <div id="grid-v"></div>
-  <div id="crosshair"><div id="crosshair-dot"></div></div>
-
   <!-- HUD -->
   <div id="hud">
-    <span id="hud-icon">📐</span>
+    <span style="font-size:22px">📐</span>
     <span id="hud-title">CogniMeasure</span>
-    <span id="ar-badge">AR</span>
+    <span class="badge badge-ar">AR</span>
+    <span class="badge badge-cv">CV</span>
   </div>
 
-  <!-- Instruction -->
-  <div id="instruction">
-    <div id="step-dot" style="background:#7C3AED"></div>
-    <span id="instruction-text">Tap to set Point A (start)</span>
+  <!-- Status -->
+  <div id="status-bar">
+    <div id="status-dot"></div>
+    <span id="status-text">Loading AI model...</span>
   </div>
 
   <!-- Result -->
-  <div id="result">
-    <div id="result-label">📏 Distance</div>
-    <div id="result-main">--</div>
-    <div id="result-chips">
+  <div id="result-card">
+    <div id="obj-label">Detected Object</div>
+    <div id="obj-name">--</div>
+    <div id="obj-conf">Confidence: --%</div>
+    <div id="obj-dist">--</div>
+    <div id="obj-unit">cm  edge-to-edge</div>
+    <div id="obj-chips">
       <div class="chip" id="chip-m">-- m</div>
       <div class="chip" id="chip-in">-- in</div>
     </div>
@@ -177,197 +148,297 @@ const HTML = `
 
   <!-- Bottom -->
   <div id="bottom">
-    <div id="steps-row">
-      <div class="step-pill step-active" id="pill-a">● Point A</div>
-      <div id="step-arrow">──▶</div>
-      <div class="step-pill step-idle"   id="pill-b">● Point B</div>
-    </div>
-    <button id="reset-btn" onclick="reset()">🔄 Measure Again</button>
-    <button id="clear-btn" onclick="reset()">✕ Clear</button>
+    <button id="scan-btn" onclick="detectNow()">🔍  Detect Object</button>
+    <span id="auto-label">Auto-detects every 3 seconds</span>
   </div>
 
-  <!-- Permission screen (shown if camera blocked) -->
-  <div id="perm-screen" style="display:none">
-    <div class="icon">📷</div>
-    <h2>Camera Access Needed</h2>
-    <p>Tap anywhere to start the camera</p>
-    <button id="perm-btn" onclick="startCamera()">Grant Camera Access</button>
+  <!-- Loading screen -->
+  <div id="loading">
+    <div id="loading-icon">🧠</div>
+    <div id="loading-title">Loading AI Model</div>
+    <div id="loading-sub">Downloading COCO-SSD object detection model. This takes ~10 seconds on first load.</div>
+    <div id="loading-bar-wrap"><div id="loading-bar"></div></div>
   </div>
 </div>
 
+<!-- TensorFlow.js + COCO-SSD -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.2.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.2/dist/coco-ssd.min.js"></script>
+
 <script>
-const video  = document.getElementById('video');
-const canvas = document.getElementById('canvas');
-const ctx    = canvas.getContext('2d');
+const video   = document.getElementById('video');
+const canvas  = document.getElementById('canvas');
+const ctx     = canvas.getContext('2d');
 
-let pointA = null, pointB = null, step = 'A';
-const W = () => canvas.width;
-const H = () => canvas.height;
+let model     = null;
+let detecting = false;
+let autoTimer = null;
+let lastDetections = [];
 
-// ── Camera start ──────────────────────────────────────────────
-async function startCamera() {
-  document.getElementById('perm-screen').style.display = 'none';
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
-      audio: false
-    });
-    video.srcObject = stream;
-    video.play();
-    resizeCanvas();
-  } catch(e) {
-    document.getElementById('perm-screen').style.display = 'flex';
-  }
+// ── Distance calc ────────────────────────────────────────────
+const HOLD_CM = 55, HFOV_RAD = (70 * Math.PI) / 180;
+function pxToCm(px) {
+  const realW = 2 * HOLD_CM * Math.tan(HFOV_RAD / 2);
+  return (px / canvas.width) * realW;
 }
 
-function resizeCanvas() {
+// ── Canvas resize ────────────────────────────────────────────
+function resize() {
   canvas.width  = window.innerWidth;
   canvas.height = window.innerHeight;
 }
-window.addEventListener('resize', resizeCanvas);
-resizeCanvas();
+window.addEventListener('resize', resize);
+resize();
 
-// ── Distance calc (pixel → cm) ────────────────────────────────
-// Assumes phone held ~50cm above surface, ~70° H-FOV
-const HOLD_CM = 50, HFOV_RAD = (70 * Math.PI) / 180;
-function pxToCm(px) {
-  const realW = 2 * HOLD_CM * Math.tan(HFOV_RAD / 2);
-  return (px / W()) * realW;
-}
-function calcDist(a, b) {
-  const dx = pxToCm(Math.abs(b.x - a.x));
-  const dy = pxToCm(Math.abs(b.y - a.y));
-  return Math.sqrt(dx*dx + dy*dy);
-}
-
-// ── Draw overlay ──────────────────────────────────────────────
-let pulseVal = 1, pulseDir = 1;
-function drawDot(pt, color, label) {
-  // Pulsing ring
-  ctx.beginPath();
-  ctx.arc(pt.x, pt.y, 18 * pulseVal, 0, Math.PI * 2);
-  ctx.fillStyle = color + '33';
-  ctx.fill();
-  // Solid dot
-  ctx.beginPath();
-  ctx.arc(pt.x, pt.y, 8, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 12;
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  // Label
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.roundRect(pt.x - 12, pt.y - 32, 24, 18, 5);
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 12px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(label, pt.x, pt.y - 19);
+// ── Camera ───────────────────────────────────────────────────
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+  } catch(e) {
+    setStatus('Camera error: ' + e.message, '#FF4D6D');
+  }
 }
 
-function drawLine(a, b) {
+// ── Load model ───────────────────────────────────────────────
+function setStatus(msg, color) {
+  document.getElementById('status-text').textContent = msg;
+  document.getElementById('status-dot').style.background = color || '#F59E0B';
+}
+
+function animateLoadBar() {
+  let w = 0;
+  const bar = document.getElementById('loading-bar');
+  const iv = setInterval(() => {
+    w = Math.min(w + Math.random() * 8, 90);
+    bar.style.width = w + '%';
+    if (w >= 90) clearInterval(iv);
+  }, 300);
+  return iv;
+}
+
+async function loadModel() {
+  const iv = animateLoadBar();
+  try {
+    model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+    clearInterval(iv);
+    document.getElementById('loading-bar').style.width = '100%';
+    setTimeout(() => {
+      document.getElementById('loading').style.display = 'none';
+    }, 500);
+    setStatus('AI Ready — Point camera at objects', '#06D6A0');
+    document.getElementById('status-dot').className = 'ready';
+    startAutoDetect();
+  } catch(e) {
+    setStatus('Model load failed: ' + e.message, '#FF4D6D');
+  }
+}
+
+// ── Detection ────────────────────────────────────────────────
+async function detectNow() {
+  if (!model || detecting) return;
+  detecting = true;
+  setStatus('Detecting...', '#7C3AED');
+  document.getElementById('status-dot').className = 'detecting';
+
+  try {
+    const predictions = await model.detect(video);
+    lastDetections = predictions;
+    drawDetections(predictions);
+
+    if (predictions.length > 0) {
+      const best = predictions.reduce((a, b) => a.score > b.score ? a : b);
+      // If 2+ objects detected (any class), show gap between leftmost and rightmost
+      if (predictions.length >= 2) {
+        showDistanceBetween(predictions);
+        const names = [...new Set(predictions.map(p => p.class))].join(' & ');
+        setStatus('Detected ' + predictions.length + ' objects — measuring gap', '#06D6A0');
+      } else {
+        showResult(best);
+        setStatus('Detected: ' + best.class + ' (' + Math.round(best.score * 100) + '%)', '#06D6A0');
+      }
+      document.getElementById('status-dot').className = 'ready';
+    } else {
+      setStatus('No objects detected — try moving closer', '#F59E0B');
+      document.getElementById('status-dot').className = '';
+      document.getElementById('result-card').classList.remove('show');
+    }
+  } catch(e) {
+    setStatus('Detection error', '#FF4D6D');
+  }
+  detecting = false;
+}
+
+function startAutoDetect() {
+  autoTimer = setInterval(detectNow, 3000);
+  detectNow(); // immediate first detect
+}
+
+// ── Draw bounding boxes ───────────────────────────────────────
+function drawDetections(predictions) {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const scaleX = canvas.width  / video.videoWidth;
+  const scaleY = canvas.height / video.videoHeight;
+
+  predictions.forEach((pred, i) => {
+    const [x, y, w, h] = pred.bbox;
+    const sx = x * scaleX, sy = y * scaleY;
+    const sw = w * scaleX, sh = h * scaleY;
+    const isBest = i === 0;
+    const color = isBest ? '#06D6A0' : '#7C3AED';
+
+    // Bounding box
+    ctx.strokeStyle = color;
+    ctx.lineWidth = isBest ? 3 : 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.strokeRect(sx, sy, sw, sh);
+    ctx.shadowBlur = 0;
+
+    // Corner accents
+    const cs = 16;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    [[sx,sy],[sx+sw,sy],[sx,sy+sh],[sx+sw,sy+sh]].forEach(([cx,cy]) => {
+      ctx.beginPath();
+      ctx.moveTo(cx + (cx===sx?cs:-cs), cy);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx, cy + (cy===sy?cs:-cs));
+      ctx.stroke();
+    });
+
+    // Label background
+    const label = pred.class + '  ' + Math.round(pred.score * 100) + '%';
+    ctx.font = 'bold 13px sans-serif';
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = color;
+    ctx.fillRect(sx, sy - 26, tw + 16, 24);
+    ctx.fillStyle = isBest ? '#000' : '#fff';
+    ctx.fillText(label, sx + 8, sy - 8);
+
+    // Edge-to-edge line within single object (width)
+    if (isBest && predictions.length < 2) {
+      const midY = sy + sh / 2;
+      ctx.beginPath();
+      ctx.setLineDash([6, 4]);
+      ctx.moveTo(sx, midY);
+      ctx.lineTo(sx + sw, midY);
+      ctx.strokeStyle = '#FFD700';
+      ctx.lineWidth = 2;
+      ctx.shadowColor = '#FFD700';
+      ctx.shadowBlur = 6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.shadowBlur = 0;
+
+      // End caps
+      [sx, sx+sw].forEach(ex => {
+        ctx.beginPath();
+        ctx.moveTo(ex, midY - 8);
+        ctx.lineTo(ex, midY + 8);
+        ctx.strokeStyle = '#FFD700';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+    }
+  });
+}
+
+// ── Show result ───────────────────────────────────────────────
+function showResult(pred) {
+  const [x, y, w, h] = pred.bbox;
+  const scaleX = canvas.width / video.videoWidth;
+  const sw = w * scaleX;
+  const distCm = pxToCm(sw);
+
+  document.getElementById('obj-name').textContent  = pred.class.charAt(0).toUpperCase() + pred.class.slice(1);
+  document.getElementById('obj-conf').textContent  = 'Confidence: ' + Math.round(pred.score * 100) + '%';
+  document.getElementById('obj-dist').textContent  = distCm.toFixed(1);
+  document.getElementById('chip-m').textContent    = (distCm / 100).toFixed(2) + ' m';
+  document.getElementById('chip-in').textContent   = (distCm / 2.54).toFixed(1) + ' in';
+  document.getElementById('result-card').classList.add('show');
+}
+
+// ── Show distance between two objects ────────────────────────
+function showDistanceBetween(preds) {
+  const scaleX = canvas.width / video.videoWidth;
+  const scaleY = canvas.height / video.videoHeight;
+
+  // Sort by x position (left to right)
+  const sorted = [...preds].sort((a, b) => a.bbox[0] - b.bbox[0]);
+  const leftObj  = sorted[0];
+  const rightObj = sorted[sorted.length - 1];
+
+  // Right edge of leftmost object to left edge of rightmost object
+  const leftEdge  = (leftObj.bbox[0]  + leftObj.bbox[2])  * scaleX; // right edge of left obj
+  const rightEdge = rightObj.bbox[0] * scaleX;                        // left edge of right obj
+  const gapPx = Math.max(0, rightEdge - leftEdge);
+  const gapCm = pxToCm(gapPx);
+
+  // Draw gap line between the two objects
+  const midY = ((leftObj.bbox[1] + leftObj.bbox[1] + leftObj.bbox[3]) / 2) * scaleY;
   ctx.beginPath();
-  ctx.moveTo(a.x, a.y);
-  ctx.lineTo(b.x, b.y);
-  ctx.strokeStyle = '#06D6A0';
+  ctx.setLineDash([8, 5]);
+  ctx.moveTo(leftEdge, midY);
+  ctx.lineTo(rightEdge, midY);
+  ctx.strokeStyle = '#FFD700';
   ctx.lineWidth = 3;
-  ctx.shadowColor = '#06D6A0';
+  ctx.shadowColor = '#FFD700';
   ctx.shadowBlur = 8;
   ctx.stroke();
+  ctx.setLineDash([]);
   ctx.shadowBlur = 0;
-  // Midpoint marker
-  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-  ctx.beginPath();
-  ctx.arc(mx, my, 5, 0, Math.PI * 2);
-  ctx.fillStyle = '#06D6A0';
-  ctx.fill();
+
+  // End caps
+  [leftEdge, rightEdge].forEach(ex => {
+    ctx.beginPath();
+    ctx.moveTo(ex, midY - 10);
+    ctx.lineTo(ex, midY + 10);
+    ctx.strokeStyle = '#FFD700';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  });
+
+  // Gap label in middle
+  const mx = (leftEdge + rightEdge) / 2;
+  const label = gapCm.toFixed(1) + ' cm gap';
+  ctx.font = 'bold 14px sans-serif';
+  const tw = ctx.measureText(label).width;
+  ctx.fillStyle = '#FFD700';
+  ctx.fillRect(mx - tw/2 - 8, midY - 34, tw + 16, 22);
+  ctx.fillStyle = '#000';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, mx, midY - 18);
+  ctx.textAlign = 'left';
+
+  // Update result card
+  const lName = leftObj.class.charAt(0).toUpperCase() + leftObj.class.slice(1);
+  const rName = rightObj.class.charAt(0).toUpperCase() + rightObj.class.slice(1);
+  document.getElementById('obj-name').textContent  = lName + ' → ' + rName;
+  document.getElementById('obj-conf').textContent  = 'Gap between objects';
+  document.getElementById('obj-dist').textContent  = gapCm.toFixed(1);
+  document.getElementById('chip-m').textContent    = (gapCm / 100).toFixed(2) + ' m';
+  document.getElementById('chip-in').textContent   = (gapCm / 2.54).toFixed(1) + ' in';
+  document.getElementById('result-card').classList.add('show');
 }
 
+// ── Animation loop (redraw boxes on each frame) ───────────────
 function animate() {
-  ctx.clearRect(0, 0, W(), H());
-  pulseVal += 0.015 * pulseDir;
-  if (pulseVal > 1.5) pulseDir = -1;
-  if (pulseVal < 1.0) pulseDir = 1;
-  if (pointA) drawDot(pointA, '#7C3AED', 'A');
-  if (pointB) drawDot(pointB, '#06D6A0', 'B');
-  if (pointA && pointB) drawLine(pointA, pointB);
+  if (lastDetections.length > 0) drawDetections(lastDetections);
   requestAnimationFrame(animate);
 }
 animate();
 
-// ── Tap handler ───────────────────────────────────────────────
-canvas.addEventListener('click', e => {
-  const rect = canvas.getBoundingClientRect();
-  const x = (e.clientX - rect.left) * (canvas.width / rect.width);
-  const y = (e.clientY - rect.top)  * (canvas.height / rect.height);
-
-  if (step === 'A') {
-    pointA = { x, y };
-    pointB = null;
-    step = 'B';
-    updateUI();
-  } else if (step === 'B') {
-    pointB = { x, y };
-    const dist = calcDist(pointA, pointB);
-    showResult(dist);
-    step = 'done';
-    updateUI();
-  }
-});
-
-function showResult(cm) {
-  document.getElementById('result-main').textContent = cm.toFixed(1) + ' cm';
-  document.getElementById('chip-m').textContent  = (cm / 100).toFixed(2) + ' m';
-  document.getElementById('chip-in').textContent = (cm / 2.54).toFixed(1) + ' in';
-  document.getElementById('result').classList.add('show');
-}
-
-function updateUI() {
-  const inst   = document.getElementById('instruction');
-  const dot    = document.getElementById('step-dot');
-  const txt    = document.getElementById('instruction-text');
-  const pillA  = document.getElementById('pill-a');
-  const pillB  = document.getElementById('pill-b');
-  const stepsRow  = document.getElementById('steps-row');
-  const resetBtn  = document.getElementById('reset-btn');
-  const clearBtn  = document.getElementById('clear-btn');
-
-  if (step === 'A') {
-    inst.style.opacity = '1';
-    dot.style.background = '#7C3AED';
-    txt.textContent = 'Tap to set  Point A  (start)';
-    pillA.className = 'step-pill step-active';
-    pillB.className = 'step-pill step-idle';
-    stepsRow.style.display = 'flex';
-    resetBtn.style.display = 'none';
-    clearBtn.style.display = 'none';
-  } else if (step === 'B') {
-    dot.style.background = '#06D6A0';
-    txt.textContent = 'Tap to set  Point B  (end)';
-    pillA.className = 'step-pill step-done';
-    pillB.className = 'step-pill step-active';
-    clearBtn.style.display = 'block';
-  } else {
-    inst.style.opacity = '0';
-    stepsRow.style.display = 'none';
-    resetBtn.style.display = 'block';
-    clearBtn.style.display = 'none';
-  }
-}
-
-function reset() {
-  pointA = null; pointB = null; step = 'A';
-  document.getElementById('result').classList.remove('show');
-  updateUI();
-}
-
-// Start camera — retry on any touch (required for Android WebView)
-document.addEventListener('touchstart', () => {
-  if (!video.srcObject) startCamera();
-});
-startCamera();
+// ── Init ──────────────────────────────────────────────────────
+(async () => {
+  await startCamera();
+  await loadModel();
+})();
 </script>
 </body>
 </html>
@@ -380,42 +451,35 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const granted = await PermissionsAndroid.requestMultiple([
+        await PermissionsAndroid.requestMultiple([
           PermissionsAndroid.PERMISSIONS.CAMERA,
           PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
         ]);
-        const ok = granted[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
-        setCamGranted(ok);
+        setCamGranted(true);
       } catch (e) {
-        setCamGranted(true); // try anyway
+        setCamGranted(true);
       }
     })();
   }, []);
 
   if (!camGranted) {
     return (
-      <View style={styles.permContainer}>
+      <View style={s.permContainer}>
         <StatusBar hidden />
-        <Text style={styles.permEmoji}>📷</Text>
-        <Text style={styles.permTitle}>Camera Access Needed</Text>
-        <Text style={styles.permSub}>Please allow camera permission when prompted</Text>
-        <TouchableOpacity style={styles.permBtn} onPress={async () => {
-          const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);
-          if (granted === PermissionsAndroid.RESULTS.GRANTED) setCamGranted(true);
-        }}>
-          <Text style={styles.permBtnText}>Grant Camera Access</Text>
-        </TouchableOpacity>
+        <Text style={s.permEmoji}>🧠</Text>
+        <Text style={s.permTitle}>CogniMeasure</Text>
+        <Text style={s.permSub}>Requesting camera access...</Text>
       </View>
     );
   }
 
   return (
-    <View style={styles.container}>
+    <View style={s.container}>
       <StatusBar hidden />
       <WebView
         ref={webRef}
         source={{ html: HTML, baseUrl: 'https://localhost' }}
-        style={styles.webview}
+        style={s.webview}
         mediaPlaybackRequiresUserAction={false}
         allowsInlineMediaPlayback={true}
         javaScriptEnabled={true}
@@ -433,13 +497,11 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
+const s = StyleSheet.create({
   container:     { flex: 1, backgroundColor: '#000' },
   webview:       { flex: 1, backgroundColor: '#000' },
   permContainer: { flex: 1, backgroundColor: '#0D0D1A', justifyContent: 'center', alignItems: 'center', padding: 32 },
   permEmoji:     { fontSize: 64, marginBottom: 20 },
   permTitle:     { color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 10 },
-  permSub:       { color: '#8B84A8', fontSize: 15, textAlign: 'center', marginBottom: 32, lineHeight: 22 },
-  permBtn:       { backgroundColor: '#7C3AED', borderRadius: 16, paddingHorizontal: 32, paddingVertical: 14 },
-  permBtnText:   { color: '#fff', fontSize: 16, fontWeight: '800' },
+  permSub:       { color: '#8B84A8', fontSize: 15, textAlign: 'center' },
 });
